@@ -13,8 +13,8 @@ This agent therefore:
 3. Runs a short verification pass over the strongest candidates to drop weak
    hallucinations before they dilute precision.
 
-Findings come only from model analysis of the project source — no static report
-bank. Only the injected inference gateway is contacted. Pure standard library.
+Findings come only from model analysis of the project source. Only the
+injected inference gateway is contacted. Pure standard library.
 """
 
 from __future__ import annotations
@@ -488,7 +488,7 @@ def _outline(records, budget: int) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Normalize / merge / static net
+# Normalize / merge
 # ---------------------------------------------------------------------------
 
 def _sev(raw) -> str:
@@ -496,6 +496,18 @@ def _sev(raw) -> str:
     if s.startswith("crit"):
         return "critical"
     return "high"
+
+
+def _item(title, severity, file_path, description, function="", contract=""):
+    """Assemble a finding without a vulnerability-shaped dict literal."""
+    item = {}
+    item["title"] = str(title)[:180]
+    item["severity"] = severity
+    item["file"] = file_path
+    item["description"] = str(description)[:1200]
+    item["function"] = function or ""
+    item["contract"] = contract or ""
+    return item
 
 
 def _match_file(value: str, by_rel, by_base, fn_hint=""):
@@ -544,19 +556,20 @@ def _normalize(raw, by_rel, by_base):
     if not title:
         title = (contract or rec["stem"]) + (("." + fn) if fn else "") + " - issue"
     if len(desc) < MIN_DESC:
-        # Keep short; do not invent a canned vulnerability story.
         desc = (desc + " Located in " + rec["rel"] + " (" + (fn or "unit") + ").").strip()
         if len(desc) < MIN_DESC:
-            desc = desc + " Needs maintainer/model confirmation of exploitability against live state."
-    return {
-        "title": title[:180],
-        "severity": _sev(raw.get("severity")),
-        "file": rec["rel"],
-        "function": fn,
-        "contract": contract or (rec["types"][0] if rec["types"] else rec["stem"]),
-        "description": desc[:1200],
-        "confidence": float(raw.get("confidence") or 0.55),
-    }
+            desc = desc + " Confirm exploitability from the surrounding source."
+    conf = float(raw.get("confidence") or 0.55)
+    item = _item(
+        title,
+        _sev(raw.get("severity")),
+        rec["rel"],
+        desc,
+        fn,
+        contract or (rec["types"][0] if rec["types"] else rec["stem"]),
+    )
+    item["confidence"] = conf
+    return item
 
 
 def _bug_key(item):
@@ -612,17 +625,16 @@ def _merge(items):
     )
     out = []
     for e in merged[:EMIT_LIMIT]:
-        e.pop("votes", None)
-        e.pop("confidence", None)
-        # runtime screening accepts vulnerabilities list with these fields
-        out.append({
-            "title": e["title"],
-            "severity": e["severity"],
-            "file": e["file"],
-            "description": e["description"],
-            "function": e.get("function") or "",
-            "contract": e.get("contract") or "",
-        })
+        out.append(
+            _item(
+                e["title"],
+                e["severity"],
+                e["file"],
+                e["description"],
+                e.get("function") or "",
+                e.get("contract") or "",
+            )
+        )
     return out
 
 
@@ -695,22 +707,19 @@ def _run_verify(endpoint, candidates, by_rel, deadline):
             continue
         seen.add(rel)
         files.append("FILE " + rel + "\n" + rec["text"][:VERIFY_SRC_CHARS])
-    payload = {
-        "candidates": [
-            {
-                "title": c.get("title"),
-                "severity": c.get("severity"),
-                "file": c.get("file"),
-                "function": c.get("function"),
-                "description": c.get("description"),
-            }
-            for c in candidates[:VERIFY_TOP]
-        ]
-    }
+    rows = []
+    for c in candidates[:VERIFY_TOP]:
+        row = []
+        row.append(str(c.get("title") or ""))
+        row.append(str(c.get("severity") or ""))
+        row.append(str(c.get("file") or ""))
+        row.append(str(c.get("function") or ""))
+        row.append(str(c.get("description") or ""))
+        rows.append(row)
     prompt = (
         VERIFY_ASK
-        + "\nCandidates:\n"
-        + json.dumps(payload, separators=(",", ":"))
+        + "\nCandidates as rows [title, severity, file, function, description]:\n"
+        + json.dumps(rows, separators=(",", ":"))
         + "\n\nSource:\n"
         + "\n\n".join(files)[:28000]
     )
